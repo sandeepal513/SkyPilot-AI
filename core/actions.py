@@ -4,8 +4,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 Tool = Literal[
-    "open_application", "close_application", "search_chrome", "type_text", "press_key",
-    "wait", "answer", "complete", "clarify", "create_folder", "create_file", "click_text", "show_desktop",
+    "open_application", "close_application", "search_edge", "take_photo", "create_project", "search_chrome", "type_chrome", "type_text", "press_key",
+    "wait", "answer", "complete", "clarify", "create_folder", "create_file", "open_created_file", "click_text", "show_desktop",
 ]
 
 

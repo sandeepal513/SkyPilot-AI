@@ -97,3 +97,12 @@ def test_mouse_mode_search_and_launch(desktop, monkeypatch):
     assert backend.search_chrome("cats", lambda: False)
     backend.show_desktop()
     assert events == [("launch", "Notepad"), ("search", "cats"), ("desktop",)]
+
+
+def test_stop_during_typing_prevents_remaining_keystrokes(monkeypatch):
+    from tools import keyboard
+    typed = []
+    monkeypatch.setattr(keyboard.pyautogui, "write", lambda char, **kw: typed.append(char))
+    with pytest.raises(Clarify, match="Stopped"):
+        keyboard.type_text("example", lambda: len(typed) == 2)
+    assert typed == ["e", "x"]

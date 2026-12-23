@@ -15,7 +15,7 @@ _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="skypilot-uia")
 def _hit(api, u, point):
     element = api.ElementFromPoint(u.tagPOINT(*point))
     walker = api.ControlViewWalker
-    roles = {u.UIA_ButtonControlTypeId: "button", u.UIA_HyperlinkControlTypeId: "link",
+    roles = {u.UIA_SplitButtonControlTypeId: "button", u.UIA_ButtonControlTypeId: "button", u.UIA_HyperlinkControlTypeId: "link",
              u.UIA_MenuItemControlTypeId: "menu", u.UIA_CheckBoxControlTypeId: "checkbox",
              u.UIA_ListItemControlTypeId: "item", u.UIA_TabItemControlTypeId: "tab",
              u.UIA_RadioButtonControlTypeId: "radio", u.UIA_EditControlTypeId: "field",

@@ -1,4 +1,8 @@
 # SkyPilot AI - configuration
+screen_log:
+  enabled: true            # local screenshots during commands only
+  interval_seconds: 1.0   # also capture before and after each tool action
+
 max_steps: 15
 deadline_seconds: 120
 require_approval: false    # commands run without a yes/no prompt; safety limits stay on
@@ -28,7 +32,7 @@ llm:
   timeout_seconds: 60
 
 cloud:
-  # Groq needs the GROQ_API_KEY environment variable. Screenshots are sent to Groq
+  # Groq uses GROQ_PLANNER_KEY_2 for execution. Screenshots are sent to Groq
   # only after you enable this AND give consent once when asked.
   enabled: false
   text_model: openai/gpt-oss-20b

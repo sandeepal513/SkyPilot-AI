@@ -49,7 +49,7 @@ def build_screen_analyst(config):
 def make_observer(backend, analyst):
     def observe():
         obs = backend.observe()
-        if analyst is not None:
+        if analyst is not None and not backend.stopped():
             try:
                 obs["screen"] = analyst.analyse()
             except Exception as exc:   # network or API problems must not crash the task
@@ -69,9 +69,20 @@ def build_agent(config, catalog, analyst, approver=ask_approval):
     backend.stopped = stop.is_set
     executor = Executor(config, perms, backend, stop, approver, learner)
     names = [e["name"] for e in catalog if e["name"].lower() not in config.blocked_apps]
-    planner = Planner(build_client(config), sorted(names, key=str.lower), learner.prompt_notes)
+    divider = None
+    client = build_client(config)
+    client.stop = stop
+    if analyst is not None:
+        analyst.client.stop = stop
+    if config.provider == "groq":
+        from models.groq_planner import build_divider
+        divider = build_divider(config, client, stop.is_set)
+        divider.primary.stop = stop
+    planner = Planner(client, sorted(names, key=str.lower), learner.prompt_notes)
     agent = Agent(config, planner, executor, perms, TaskStore(),
-                  make_observer(backend, analyst), learner)
+                  make_observer(backend, analyst), learner, divider=divider)
+    if divider:
+        divider.report = lambda message: agent.report(message)
     agent.step_log = StepLog(config.command_log_file.parent / "steps.txt")
     return agent, stop
 
@@ -88,10 +99,12 @@ def run_once(agent: Agent, stop: EmergencyStop, goal: str, log: CommandLog = Non
         result = RunResult("failed", str(exc))
     suffix = f" - {result.detail}" if result.detail else ""
     print(f"result: {result.status}{suffix}")
+    if result.review:
+        print(f"Review: {agent.config.command_log_file.parent / result.review}")
     if log is not None:
         message = format_result(result)
         error = result.detail if result.status == "failed" else ""
-        log.record("typed", goal, result.status, message, error)
+        log.record("typed", goal, result.status, message, error, result.review)
 
 
 def watch(analyst, interval: float) -> None:
@@ -192,6 +205,11 @@ def main() -> None:
         return
 
     try:
+        import sys
+        if sys.stdin.isatty():
+            from getpass import getpass
+            from models.session_keys import request_missing
+            request_missing(config, lambda label: getpass(label + ": "))
         analyst = build_screen_analyst(config)
         agent, stop = build_agent(config, catalog, analyst)
     except RuntimeError as exc:
@@ -207,7 +225,10 @@ def main() -> None:
     while True:
         try:
             line = input("\nyou> ").strip()
-        except (EOFError, KeyboardInterrupt):
+        except KeyboardInterrupt:
+            print()
+            continue
+        except EOFError:
             print()
             break
         if not line:

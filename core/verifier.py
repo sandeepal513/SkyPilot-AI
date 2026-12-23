@@ -6,6 +6,8 @@ needs UI Automation reads and is planned for a later phase.
 
 
 def window_matches(expected_title: str, actual_title: str) -> bool:
+    if (expected_title or "").casefold() == "antigravity ide":
+        return (actual_title or "").casefold().split(" - ")[-1] in ("antigravity", "antigravity ide")
     return bool(expected_title) and expected_title.lower() in (actual_title or "").lower()
 
 

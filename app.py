@@ -46,9 +46,21 @@ class SkyPilot(QObject):
         self._pending = None
         self.stop_event = None
         self.jobs = []
+        self.approval_box = None
         bar.submitted.connect(self.run_command)
         bar.mic_clicked.connect(self.toggle_mic)
-        bar.stop_clicked.connect(self.stop.trigger)
+        bar.stop_clicked.connect(self.cancel_current)
+
+    def cancel_current(self):
+        if self.busy:
+            self.stop.trigger()
+            self.bar.show_stopping()
+            if self.approval_box is not None:
+                self.approval_box.reject()
+
+    def _progress(self, message):
+        if self.busy and not self.stop.is_set():
+            self.bar.show_status(message)
 
     def shutdown(self) -> None:
         """Called when the app quits: stop running work and wait for background threads."""
@@ -68,10 +80,16 @@ class SkyPilot(QObject):
         done = threading.Event()
         answer = {"ok": False}
         self.approval_needed.emit({"action": action, "done": done, "answer": answer})
-        done.wait(120)
+        deadline = time.monotonic() + 120
+        while not done.wait(.05):
+            if self.stop.is_set() or time.monotonic() >= deadline:
+                return False
         return answer["ok"]
 
     def _show_approval(self, payload) -> None:
+        if self.stop.is_set() or payload["done"].is_set():
+            payload["done"].set()
+            return
         action = payload["action"]
         box = QMessageBox(self.bar)
         box.setWindowTitle("SkyPilot wants to act")
@@ -79,8 +97,16 @@ class SkyPilot(QObject):
         box.setInformativeText(action.expected_result or "")
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         box.setDefaultButton(QMessageBox.StandardButton.No)
-        payload["answer"]["ok"] = box.exec() == QMessageBox.StandardButton.Yes
-        payload["done"].set()
+        def finished(result):
+            payload["answer"]["ok"] = result == QMessageBox.StandardButton.Yes
+            payload["done"].set()
+            self.approval_box = None
+            box.deleteLater()
+
+        self.approval_box = box
+        box.finished.connect(finished)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.show()
 
     # ----- typed and spoken commands -----
     def run_command(self, text: str, source: str) -> None:
@@ -95,28 +121,35 @@ class SkyPilot(QObject):
         self.stop.reset()
         job = Task(lambda emit: self._run_agent(text, emit))
         job.done.connect(self._on_result)
-        job.failed.connect(lambda msg: self._on_result(RunResult("failed", msg)))
-        job.progress.connect(self.bar.show_status)
+        job.failed.connect(self._command_failed)
+        job.progress.connect(self._progress)
         self._start(job)
 
     def _run_agent(self, text: str, emit) -> RunResult:
         self.agent.report = emit
         return self.agent.run(text)
 
+    def _command_failed(self, message):
+        self._on_result(RunResult("failed", message))
+
     def _on_result(self, result: RunResult) -> None:
+        if self.approval_box is not None:
+            self.approval_box.reject()
+        if self.stop.is_set():
+            result = RunResult("stopped", review=result.review)
         self.busy = False
         self.bar.set_busy(False)
         message = format_result(result)
         if self._pending:
             command, source = self._pending
             error = result.detail if result.status == "failed" else ""
-            self.log.record(source, command, result.status, message, error)
+            self.log.record(source, command, result.status, message, error, result.review)
             self._pending = None
         self.bar.show_reply(message)
         self.bar.show_status("Ready")
         spoken = (self.source == "voice" and self.config.speak_voice_answers) or \
                  (self.source == "typed" and self.config.speak_typed_answers)
-        if spoken and message:
+        if spoken and message and result.status != "stopped":
             threading.Thread(target=speak, args=(message,), daemon=True).start()
 
     def toggle_mic(self) -> None:
@@ -185,6 +218,15 @@ def main() -> None:
 
     bar = CommandBar()
     try:
+        from PySide6.QtWidgets import QInputDialog, QLineEdit
+        from models.session_keys import request_missing
+
+        def prompt(label):
+            key, accepted = QInputDialog.getText(
+                None, "SkyPilot API key", label, QLineEdit.EchoMode.Password)
+            return key if accepted else ""
+
+        request_missing(config, prompt)
         analyst = build_screen_analyst(config)
         app.controller = SkyPilot(bar, config, catalog, analyst)
         app.aboutToQuit.connect(app.controller.shutdown)

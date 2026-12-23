@@ -30,6 +30,8 @@ class Executor:
         self.learner = learner        # optional; supplies learned timings and launch routes
         self.events = []              # outcomes of this task, read by the learner
         self.active_app = None
+        self.created_file = None
+        self.editing_file = None
 
     def execute(self, action: Action) -> StepResult:
         if self.stop.is_set():
@@ -52,6 +54,37 @@ class Executor:
             return self._open(args["name"])
         if tool == "close_application":
             return self._close(args["name"])
+        if tool == "create_project":
+            path = args["path"]
+            target = self.perms.resolve_folder(path)
+            if target.exists():
+                raise Clarify(f"{target} already exists. No files were changed.")
+            self._create_folder(path)
+            if self.stop.is_set():
+                return StepResult(False, "Stopped after creating the folder.")
+            if not target.is_dir() or any(target.iterdir()):
+                raise Clarify(f"Could not confirm an empty project folder at {target}.")
+            try:
+                opened = self._open("Antigravity IDE")
+                if not opened.ok:
+                    raise Clarify(opened.message)
+                self.backend.pointer("open_project", target)
+            except Exception as exc:
+                raise Clarify(f"Created {target}. Could not verify opening it in Antigravity IDE. {exc}") from exc
+            return StepResult(True, f"Opened the new project folder {target} in Antigravity IDE.")
+        if tool == "take_photo":
+            opened = self._open("Camera")
+            if not opened.ok:
+                raise Clarify(opened.message)
+            photo = self.backend.pointer("take_photo")
+            return StepResult(True, f"Saved photo to {photo}")
+        if tool == "search_edge":
+            query = args["query"]
+            self.backend.pointer("search_edge", query)
+            return StepResult(True, f"Opened Google search results for '{query}' in Edge.")
+        if tool == "type_chrome":
+            self.backend.pointer("search", args["query"], False)
+            return StepResult(True, "Typed in Chrome's address bar without submitting.")
         if tool == "search_chrome":
             query = args["query"]
             if self.backend.search_chrome(query, self.stop.is_set):
@@ -67,16 +100,31 @@ class Executor:
             message = self.backend.click_label(args["text"], args.get("double", False),
                                                self.stop.is_set)
             return StepResult(True, message)
+        if tool == "open_created_file":
+            target = self.created_file
+            if not target or target.suffix.lower() != ".txt" or not target.is_file() or target.is_symlink():
+                raise Clarify("No new text file was created in this task.")
+            opened = self._open("Notepad")
+            if not opened.ok:
+                raise Clarify(opened.message)
+            self.backend.pointer("open_text", target)
+            self.editing_file = target
+            return StepResult(True, f"Opened {target} in Notepad")
         if tool == "create_file":
             return self._create_file(args["path"], args.get("text", ""))
         if tool == "wait":
-            time.sleep(float(args["seconds"]))
+            if self.stop.wait(float(args["seconds"])):
+                return StepResult(False, "stopped during wait")
             return StepResult(True, f"waited {args['seconds']}s")
         if tool in ("type_text", "press_key"):
             if self.active_app is None:
                 return StepResult(False, "no application opened yet")
             if not window_matches(self.active_app["name"], self.backend.foreground_title()):
                 return StepResult(False, "wrong window focused; input not sent")
+            if self.editing_file and self.active_app["name"].casefold() == "notepad":
+                from tools.pointer import matches_document
+                if not matches_document(self.backend.foreground_title(), self.editing_file):
+                    raise Clarify("The active Notepad document changed. Input stopped.")
             if tool == "type_text":
                 self.backend.type_text(args["text"])
                 return StepResult(True, "text typed")
@@ -105,9 +153,13 @@ class Executor:
 
     def _create_file(self, path: str, text: str = "") -> StepResult:
         target = self.perms.resolve_file(path)
+        self.created_file = None
         if self._visual_create(target, False, text):
+            self.created_file = target
             return StepResult(True, f"created file {target}")
         created = make_file(target, text)
+        if created:
+            self.created_file = target
         if created and target.parent != self.perms.roots.get("desktop"):
             self._show(target)
         return StepResult(True, f"created file {target}" if created
@@ -126,6 +178,10 @@ class Executor:
     def _open(self, query: str) -> StepResult:
         entry = self.perms.resolve(query)
         name = entry["name"]
+        if self.config.mouse_commands and name.casefold() == "google chrome":
+            self.backend.pointer("open_chrome")
+            self.active_app = entry
+            return StepResult(True, "Chrome is ready with the address bar visible.")
         existing = self.backend.find_windows(name) if self.backend else []
         if existing:                                    # already open: bring it forward, don't launch a copy
             if self.config.mouse_commands:
@@ -135,6 +191,8 @@ class Executor:
             if self._wait_for_focus(name, 3):
                 self.active_app = entry
                 return StepResult(True, f"{name} is already open and in focus")
+        if self.stop.is_set():
+            return StepResult(False, 'stopped')
         started = time.monotonic()
         prefer_direct = self.learner is not None and self.learner.prefers_direct(name)
         use_direct = (not self.config.mouse_commands and bool(entry["launch"])
@@ -149,7 +207,7 @@ class Executor:
             self.backend.search_and_launch(name, settle=self._timing("search_wait"))
         timeout = self._timing("focus_wait")
         ok = self._wait_for_focus(name, timeout)
-        if not ok and method == "search":
+        if not ok and method == "search" and not self.stop.is_set():
             search_failed = True
             if entry["launch"] and not self.config.mouse_commands:
                 method = "shortcut"              # fall back to the shortcut
@@ -173,12 +231,14 @@ class Executor:
         if not windows:
             return StepResult(False, f"no open window for {name}")
         for hwnd, _title in windows:
+            if self.stop.is_set():
+                return StepResult(False, 'stopped')
             if self.config.mouse_commands:
                 self.backend.pointer("close", hwnd, name)
             else:
                 self.backend.request_close(hwnd)
         end = time.monotonic() + 5
-        while time.monotonic() < end:
+        while time.monotonic() < end and not self.stop.is_set():
             if not self.backend.find_windows(name):
                 if self.active_app and self.active_app["name"] == name:
                     self.active_app = None

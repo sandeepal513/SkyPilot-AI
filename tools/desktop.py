@@ -1,6 +1,7 @@
 """Windows desktop backend. Physical pointer movement is an explicit opt-in."""
 import os
 import subprocess
+from safety.emergency_stop import read_interruptibly
 import sys
 import time
 
@@ -16,7 +17,7 @@ import pyautogui
 from tools import accessibility
 from tools.browser import submit_search
 from tools.keyboard import press_key, type_text
-from tools.screen import read_screen_text, scan_screen
+from tools.screen import read_screen_text, scan_screen, ocr_lock
 from tools.targets import Clarify, choose, normalize
 from tools.windows import foreground_title, request_close, visible_windows, focus_window
 
@@ -33,10 +34,45 @@ class DesktopBackend:
         self.goal = ""
         self.lines = None
 
+    @staticmethod
+    def _external_lines(lines):
+        # Exclude SkyPilot's command and status text from the executor's OCR.
+        if sys.platform != "win32":
+            return lines
+        from ctypes import wintypes
+        user = ctypes.windll.user32
+        pid = wintypes.DWORD()
+        result = []
+        for line in lines:
+            hwnd = user.WindowFromPoint(wintypes.POINT(*line.point))
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value != os.getpid():
+                result.append(line)
+        return result
+
+    def _screen_lines(self):
+        # RapidOCR has a shared engine. Don't start a second scan over one
+        # still finishing after cancellation.
+        def scan():
+            with ocr_lock:
+                if self.stopped():
+                    raise Clarify("Stopped during screen scan.")
+                return scan_screen()
+
+        return self._external_lines(read_interruptibly(scan, self.stopped))
+
+    def wait_for_screen(self):
+        from tools.screen import wait_for_screen
+        try:
+            wait_for_screen(self.stopped)
+        except (ImportError, OSError, RuntimeError):
+            # OCR and accessibility probes can still observe the next step.
+            pass
+
     def observe(self) -> dict:
         try:
-            self.lines = scan_screen()
-            visible = read_screen_text(30, self.goal, self.lines)
+            self.lines = self._screen_lines()
+            visible = read_screen_text(60, self.goal, self.lines)
         except Exception:
             self.lines = None
             visible = []
@@ -57,8 +93,10 @@ class DesktopBackend:
         # Let Windows launch its selected result. Never guess an OCR result by index.
         pyautogui.press("win")
         time.sleep(0.8)
-        pyautogui.write(name, interval=0.04)
+        type_text(name, self.stopped)
         time.sleep(settle)
+        if self.stopped():
+            raise Clarify('Stopped before launch.')
         pyautogui.press("enter")
 
     def launch_entry(self, entry: dict) -> None:
@@ -70,21 +108,24 @@ class DesktopBackend:
             raise ValueError(f"no direct launch for {entry['name']}")
 
     def find_windows(self, name: str) -> list:
+        if name.casefold() == "camera":
+            return [(h, t) for h, t in visible_windows() if t.casefold() in ("camera", "windows camera")]
         return [(h, t) for h, t in visible_windows() if name.lower() in t.lower()]
 
     def search_chrome(self, query, stopped):
         """Open a new search tab, even if Chrome is already showing another site."""
         if stopped():
             return False
+        search_window = None
         if self.mouse_commands:
-            self.pointer("search", query)
+            search_window = self.pointer("search", query)
         else:
             submit_search(query)
         deadline = time.monotonic() + 10
         prefix = normalize(query) + " - google"
         while not stopped() and time.monotonic() < deadline:
-            if any(normalize(title).startswith(prefix)
-                   for _, title in self.find_windows("Google Chrome")):
+            if any((search_window is None or hwnd == search_window) and normalize(title).startswith(prefix)
+                   for hwnd, title in self.find_windows("Google Chrome")):
                 return True
             time.sleep(.25)
         return False
@@ -106,6 +147,15 @@ class DesktopBackend:
         return choose(label, self.goal, lines, accessibility.inspect_points(points))
 
     def click_label(self, label, double, stopped):
+        # A control can finish loading while the model is responding.
+        for attempt in range(3):
+            if stopped():
+                raise Clarify("Stopped before looking for the label.")
+            if self.lines is not None and any(normalize(r.text) == normalize(label) for r in self.lines):
+                break
+            if attempt < 2:
+                time.sleep(.25)
+                self.lines = self._screen_lines()
         target = self._resolve(label, self.lines)
         if stopped():
             raise Clarify("Stopped before preview.")
@@ -114,7 +164,7 @@ class DesktopBackend:
             raise Clarify("Stopped during preview.")
         try:
             # The overlay has been hidden before capturing again.
-            current = self._resolve(label, scan_screen())
+            current = self._resolve(label, self._screen_lines())
         except Clarify:
             raise
         except Exception as exc:
@@ -153,7 +203,7 @@ class DesktopBackend:
         request_close(hwnd)
 
     def type_text(self, text: str) -> None:
-        type_text(text)
+        type_text(text, self.stopped)
 
     def press_key(self, key: str) -> None:
         press_key(key)

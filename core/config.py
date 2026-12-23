@@ -35,6 +35,8 @@ class Config:
     cloud_enabled: bool = False
     cloud_text_model: str = "openai/gpt-oss-20b"
     cloud_vision_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    log_screens: bool = False
+    screen_interval: float = 1.0
     screenshot_max_width: int = 1280
     watch_interval_seconds: float = 5.0
     voice_enabled: bool = True
@@ -52,6 +54,7 @@ class Config:
 
 def load_config(path: Path = ROOT / "config.yaml") -> Config:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    screen_log = data.get("screen_log") or {}
     llm = data.get("llm") or {}
     cloud = data.get("cloud") or {}
     voice = data.get("voice") or {}
@@ -78,6 +81,8 @@ def load_config(path: Path = ROOT / "config.yaml") -> Config:
         cloud_enabled=bool(cloud.get("enabled", False)),
         cloud_text_model=str(cloud.get("text_model", "openai/gpt-oss-20b")),
         cloud_vision_model=str(cloud.get("vision_model", "meta-llama/llama-4-scout-17b-16e-instruct")),
+        log_screens=screen_log.get("enabled") is True,
+        screen_interval=max(.25, min(60.0, float(screen_log.get("interval_seconds", 1)))),
         screenshot_max_width=int(cloud.get("screenshot_max_width", 1280)),
         watch_interval_seconds=float(cloud.get("watch_interval_seconds", 5)),
         voice_enabled=bool(voice.get("enabled", True)),

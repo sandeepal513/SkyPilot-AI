@@ -7,6 +7,21 @@ from pathlib import Path
 from tools.targets import Clarify
 
 
+class TargetChanged(Clarify):
+    """Raised before input when hover changes the UI Automation target."""
+
+
+def taskbar_matches(label, name, automation_id):
+    app_id = automation_id.removeprefix("Appid: ").casefold()
+    expected = {"file explorer": "microsoft.windows.explorer", "google chrome": "chrome",
+                "microsoft edge": "msedge"}
+    key = label.casefold()
+    if key in expected and automation_id.startswith("Appid: "):
+        return app_id == expected[key]
+    title = name.split(",")[0].strip().casefold()
+    return title == key or title.startswith(key + " - ") or title.endswith(" - " + key)
+
+
 def create(target, location, folder, stopped, root=None, text=""):
     from tools.accessibility import _pool
     try:
@@ -66,8 +81,8 @@ class Explorer:
         if self.stopped():
             raise Clarify("Stopped before desktop input.")
 
-    def wait(self, probe, description):
-        deadline = time.monotonic() + 6
+    def wait(self, probe, description, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.check()
             value = probe()
@@ -77,18 +92,21 @@ class Explorer:
         raise Clarify(f"Could not {description}. Check the screen before retrying.")
 
     def open(self):
+        def foreground():
+            hwnd = self.user.GetForegroundWindow()
+            name = ctypes.create_unicode_buffer(128)
+            self.user.GetClassNameW(hwnd, name, len(name))
+            return hwnd if name.value == "CabinetWClass" else None
+
+        self.hwnd = foreground()
+        if self.hwnd:
+            return
         self.hwnd = self.user.FindWindowW("Shell_TrayWnd", None)
         if not self.hwnd:
             raise Clarify("The Windows taskbar is unavailable.")
         # Shift-click a grouped icon to avoid minimizing Explorer or opening thumbnails.
         existing = self.user.FindWindowW("CabinetWClass", None)
         self.click("Button", "File Explorer", shift=bool(existing))
-
-        def foreground():
-            hwnd = self.user.GetForegroundWindow()
-            name = ctypes.create_unicode_buffer(128)
-            self.user.GetClassNameW(hwnd, name, len(name))
-            return hwnd if name.value == "CabinetWClass" and hwnd != existing else None
 
         self.hwnd = self.wait(foreground, "open File Explorer from the taskbar")
 
@@ -113,6 +131,8 @@ class Explorer:
         condition = by_role(role)
         if role == "MenuItem":
             condition = self.api.CreateOrCondition(condition, by_role("ListItem"))
+        if role == "Button" and label in ("Open", "New", "Select Folder"):
+            condition = self.api.CreateOrCondition(condition, by_role("SplitButton"))
         handles = [self.hwnd]
         if role == "MenuItem":
             # WinUI flyouts can live in an owned popup outside the main UIA tree.
@@ -122,14 +142,23 @@ class Explorer:
                         and self.user.GetAncestor(popup, 3) == self.hwnd):
                     handles.insert(0, popup)
                 popup = self.user.GetWindow(popup, 2)  # GW_HWNDNEXT
+        taskbar = self.hwnd == self.user.FindWindowW("Shell_TrayWnd", None)
         for hwnd in handles:
             root = self.api.ElementFromHandle(hwnd)
             controls = root.FindAll(u.TreeScope_Descendants, condition)
             for i in range(controls.Length):
                 item = controls.GetElement(i)
                 name = (item.CurrentName or "").strip()
-                if self.hwnd == self.user.FindWindowW("Shell_TrayWnd", None):
-                    name = name.split(",")[0].split(" - ")[0]
+                if taskbar:
+                    if not taskbar_matches(label, name, item.CurrentAutomationId or ""):
+                        continue
+                    name = label
+                if getattr(self, "search_app", None) == label:
+                    # Windows Search appends the result category and keyboard hint.
+                    name = re.sub(r"(?i)(?:, *| +)app(?:,.*)?$", "", name)
+                if label.startswith("Open ") and label.endswith(" profile"):
+                    if item.CurrentAutomationId != "profileCardButton":
+                        continue
                 if label == "New tab":
                     name = name.removesuffix(" (Ctrl+T)")
                 if name.removesuffix(" (pinned)").casefold() != label.casefold():
@@ -159,7 +188,7 @@ class Explorer:
         self.mouse.moveTo(*point, duration=.55)
         info, _ = _hit(self.api, self.u, point)
         if not info or info.identity[1] != identity or not info.enabled:
-            raise Clarify(f"{label} moved or is covered.")
+            raise TargetChanged(f"{label} moved or is covered.")
         if parent and not self.at(parent):
             raise Clarify("The Explorer destination changed.")
         if target and target.exists():
@@ -191,6 +220,7 @@ class Explorer:
         field = self.wait(address, "focus Explorer's address field")
         raw = field.GetCurrentPattern(u.UIA_ValuePatternId)
         value = raw.QueryInterface(u.IUIAutomationValuePattern)
+        self.check()
         value.SetValue(str(parent))
         self.check()
         current = address()

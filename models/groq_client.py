@@ -1,6 +1,7 @@
 """Groq cloud API (OpenAI-compatible). Used for the text planner and for screenshot analysis."""
 import json
-import os
+from safety.emergency_stop import read_interruptibly
+from models.session_keys import execution_key
 import re
 import time
 import urllib.error
@@ -14,10 +15,10 @@ MAX_ATTEMPTS = 3
 
 
 def api_key_from_env() -> str:
-    key = os.environ.get("GROQ_API_KEY", "").strip()
+    key = execution_key()
     if not key:
         raise RuntimeError(
-            "GROQ_API_KEY is not set. In Command Prompt run:  set GROQ_API_KEY=your-key"
+            "GROQ_API_KEY is not set. Add GROQ_PLANNER_KEY_2 to .env for execution."
         )
     return key
 
@@ -32,14 +33,22 @@ def parse_retry_after(text: str):
 
 
 class GroqClient:
-    def __init__(self, api_key: str, text_model: str, vision_model: str, timeout: int):
+    def __init__(self, api_key: str, text_model: str, vision_model: str, timeout: int, *, attempts=MAX_ATTEMPTS):
+        self.stop = None
+        self.attempts = attempts
         self.api_key = api_key
         self.text_model = text_model
         self.vision_model = vision_model
         self.timeout = timeout
 
+    def _pause(self, seconds):
+        if self.stop is None:
+            time.sleep(seconds)
+        elif self.stop.wait(seconds):
+            raise RuntimeError("Stopped")
+
     def _post(self, payload: dict) -> str:
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        for attempt in range(1, self.attempts + 1):
             req = urllib.request.Request(
                 GROQ_URL,
                 data=json.dumps(payload).encode("utf-8"),
@@ -50,18 +59,21 @@ class GroqClient:
                 },
                 method="POST",
             )
-            try:
+            def read_response():
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 return data["choices"][0]["message"]["content"]
+
+            try:
+                return read_interruptibly(read_response, self.stop.is_set if self.stop else None)
             except urllib.error.HTTPError as exc:
                 body = exc.read()[:500].decode("utf-8", "replace")
-                if exc.code == 429 and attempt < MAX_ATTEMPTS:
+                if exc.code == 429 and attempt < self.attempts:
                     # Rate limited: wait as long as Groq asks, then try again.
-                    time.sleep(min((parse_retry_after(body) or 5.0) + 0.5, 20))
+                    self._pause(min((parse_retry_after(body) or 5.0) + 0.5, 20))
                     continue
-                if "output_parse_failed" in body and attempt < MAX_ATTEMPTS:
-                    time.sleep(0.5)     # the model wrote prose instead of JSON; ask again
+                if "output_parse_failed" in body and attempt < self.attempts:
+                    self._pause(0.5)     # the model wrote prose instead of JSON; ask again
                     continue
                 raise RuntimeError(f"Groq API returned {exc.code}: {body[:300]}") from None
         raise RuntimeError("Groq API failed after several attempts. Wait a minute and try again.")

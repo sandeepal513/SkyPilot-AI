@@ -226,3 +226,145 @@ def test_each_step_is_written_to_the_step_log(tmp_path):
     agent.run("open notepad")
     text = (tmp_path / "steps.txt").read_text(encoding="utf-8")
     assert "action: open_application" in text and "result: ok" in text
+
+
+def test_two_stage_execution(tmp_path):
+    import json
+    from unittest.mock import Mock
+    backend = FakeBackend()
+    client = Mock()
+    client.chat.side_effect = [json.dumps(a) for a in [
+        OPEN, COMPLETE, {"tool": "type_text", "args": {"text": "hello"}}, COMPLETE]]
+    agent = build(tmp_path, Planner(client, ["Notepad"]), backend)
+    agent.divider = Mock()
+    agent.divider.divide.return_value = ["Open Notepad", "Type hello"]
+    agent.observe = Mock(side_effect=[{"visible_text": [str(n)]} for n in range(4)])
+    goal = "Open Notepad and type hello"
+    result = agent.run(goal)
+    assert result.status == "completed"
+    agent.divider.divide.assert_called_once_with(goal)
+    assert backend.typed == ["hello"]
+    payloads = [json.loads(call.args[0][-1]["content"]) for call in client.chat.call_args_list]
+    assert [p["plan"]["number"] for p in payloads] == [1, 1, 2, 2]
+    assert [p["observation"]["visible_text"] for p in payloads] == [["0"], ["1"], ["2"], ["3"]]
+    assert payloads[2]["plan"]["current_history"] == []
+    assert payloads[2]["history"][0]["ok"]
+
+
+def test_failed_plan_does_not_capture_or_act(tmp_path):
+    from unittest.mock import Mock
+    agent = build(tmp_path, Mock(), FakeBackend())
+    agent.divider = Mock()
+    agent.divider.divide.side_effect = RuntimeError("bad response")
+    agent.observe = Mock()
+    assert agent.run("Open Notepad").status == "failed"
+    agent.observe.assert_not_called()
+    agent.planner.propose.assert_not_called()
+
+
+def test_direct_command_cannot_be_rewritten(tmp_path):
+    from unittest.mock import Mock
+    for goal, tool, args in [
+        ("create a file in documents", "create_file", {"path": "Documents/other.txt"}),
+        ("open chrome and search cats", "search_chrome", {"query": "dogs"}),
+    ]:
+        agent = build(tmp_path, Mock(), FakeBackend())
+        agent.divider = Mock()
+        agent.perms.catalog = [*CATALOG, {"name": "Google Chrome", "launch": None, "target": None}]
+        agent.divider.divide.return_value = [goal]
+        agent.planner.propose.return_value = {"tool": tool, "args": args}
+        from core.executor import StepResult
+        agent.executor.execute = Mock(return_value=StepResult(True, "verified"))
+        assert agent.run(goal).status == "completed"
+        agent.divider.divide.assert_not_called()
+        agent.planner.propose.assert_not_called()
+        actual = agent.executor.execute.call_args.args[0]
+        assert actual.tool == tool
+        assert actual.args == ({"path": "Documents/New File.txt", "text": ""}
+                               if tool == "create_file" else {"query": "cats"})
+
+
+def test_logged_folder_file_notepad_sequence(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    backend = FakeBackend()
+    client = Mock()
+    text = "My mother taught me to read."
+    actions = [
+        {"tool": "create_folder", "args": {"path": "Documents/sandeepa"}},
+        {"tool": "create_file", "args": {"path": "Documents/sandeepa/New File.txt"}},
+        {"tool": "open_created_file", "args": {}},
+        {"tool": "type_text", "args": {"text": text}},
+    ]
+    client.chat.side_effect = [json.dumps(reply) for action in actions for reply in (action, COMPLETE)]
+    agent = build(tmp_path, Planner(client, ["Notepad"]), backend)
+    from models.groq_planner import GroqPlanner
+    primary = Mock()
+    primary.chat.side_effect = RuntimeError("HTTP 503")
+    fallback = Mock()
+    fallback.chat.return_value = json.dumps({"steps": ["Create folder", "Create file", "Open file", "Type essay"]})
+    agent.divider = GroqPlanner(primary, fallback, 10)
+    docs = tmp_path / "OneDrive" / "Documents"
+    docs.mkdir(parents=True)
+    agent.perms.roots = {"documents": docs}
+    agent.executor._show = Mock()
+    expected = docs / "sandeepa" / "New File.txt"
+
+    def pointer(command, path):
+        assert command == "open_text" and path == expected and path.is_file()
+        backend.title = path.name + " - Notepad"
+
+    backend.pointer = pointer
+    result = agent.run("create a folder in docuemnt folder name sandeepa and create file inside "
+                       "that folder and open that file via notepad and type a essay about mother")
+    assert result.status == "completed", result
+    primary.chat.assert_called_once()
+    fallback.chat.assert_called_once()
+    assert client.chat.call_count == 8
+    assert backend.typed == [text]
+    assert expected.is_file()
+    backend.title = "Other.txt - Notepad"
+    from core.actions import Action
+    assert agent.executor.execute(Action(**actions[-1])).clarify
+    assert backend.typed == [text]
+    client.chat.side_effect = [json.dumps(actions[2])]
+    agent.divider = Mock()
+    agent.divider.divide.return_value = ["Open file"]
+    assert agent.run("open that file").status == "needs_clarification"
+
+
+def test_refresh_before_clarifying(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setattr("core.agent.time.sleep", lambda _: None)
+    backend = FakeBackend()
+    planner = Mock()
+    planner.propose.side_effect = [
+        {"tool": "clarify", "args": {"question": "What OS are you using?"}},
+        OPEN, COMPLETE]
+    agent = build(tmp_path, planner, backend)
+    backend.wait_for_screen = Mock()
+    agent.observe = Mock(side_effect=[{"visible_text": []}, {"visible_text": ["Notepad"]},
+                                     {"active_window": "Untitled - Notepad"}])
+    assert agent.run("open notepad").status == "completed"
+    refreshed = planner.propose.call_args_list[1].args[1]
+    assert refreshed["screen_changed"] and refreshed["rechecked"]
+    backend.wait_for_screen.assert_called_once()
+    assert backend.searched == ["Notepad"]
+
+
+def test_stop_interrupts_wait_and_next_command_runs(tmp_path):
+    import threading
+    from core.actions import Action
+    backend = FakeBackend()
+    agent = build(tmp_path, Planner(MockClient(), ["Notepad"]), backend)
+    stop = agent.executor.stop
+    timer = threading.Timer(.05, stop.trigger)
+    timer.start()
+    try:
+        result = agent.executor.execute(Action(tool="wait", args={"seconds": 4}))
+        assert not result.ok and "stopped" in result.message
+    finally:
+        timer.join()
+    stop.reset()
+    assert agent.run("open notepad").status == "completed"

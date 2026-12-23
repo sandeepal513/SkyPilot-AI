@@ -21,7 +21,12 @@ QPushButton#mic, QPushButton#stop {
 QPushButton#mic:hover, QPushButton#stop:hover { background: rgba(255, 255, 255, 50); }
 QPushButton#mic[listening="true"] { background: #d64545; }
 QPushButton#mic:disabled { color: #5d6269; }
-QPushButton#stop { background: #8b3a3a; }
+QPushButton#stop {
+    background: #b42d42; color: white; font-size: 14px; font-weight: 600;
+    min-width: 92px; max-width: 92px; border-radius: 12px;
+}
+QPushButton#stop:hover { background: #d63c52; }
+QPushButton#stop:disabled { background: #673743; }
 QPushButton#dismiss {
     background: #40414a; border: 1px solid transparent; color: white;
     font-size: 23px; border-radius: 17px;
@@ -69,9 +74,11 @@ class CommandBar(QWidget):
         self.input = QLineEdit()
         self.input.setPlaceholderText("Type a command, or tap the mic and speak")
         self.input.returnPressed.connect(self._on_enter)
-        self.stop_btn = QPushButton("■", objectName="stop")
+        self.stop_btn = QPushButton("■  Stop", objectName="stop")
+        self.stop_btn.setAccessibleName("Stop current task")
+        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_btn.setToolTip("Stop the current task (Esc)")
-        self.stop_btn.clicked.connect(self.stop_clicked)
+        self.stop_btn.pressed.connect(self.stop_clicked.emit)
         self.stop_btn.hide()
         self.mic_btn = QPushButton("🎤", objectName="mic")
         self.mic_btn.setToolTip("Speak a command")
@@ -162,12 +169,25 @@ class CommandBar(QWidget):
         self.input.setText(text)
 
     def set_busy(self, busy: bool) -> None:
+        if busy and not self._busy:
+            self._resting_position = self.pos()
+            area = self.screen().availableGeometry()
+            self.move(self.x(), max(area.top(), area.bottom() - self.height() - 12))
+        elif not busy and self._busy and hasattr(self, "_resting_position"):
+            self.move(self._resting_position)
         self._busy = busy
+        self.stop_btn.setEnabled(True)
+        self.stop_btn.setText("■  Stop")
         self.stop_btn.setVisible(busy)
         self.mic_btn.setEnabled(not busy)
         self.input.setEnabled(not busy)
         if not busy:
             self.input.setFocus()
+
+    def show_stopping(self):
+        self.stop_btn.setText("Stopping…")
+        self.stop_btn.setEnabled(False)
+        self.show_status("Stopping current task…")
 
     def set_listening(self, on: bool) -> None:
         self.mic_btn.setProperty("listening", on)

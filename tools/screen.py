@@ -1,4 +1,7 @@
-﻿"""Screen capture, JPEG encoding for the cloud, and text location (OCR)."""
+"""Screen capture, JPEG encoding for the cloud, and text location (OCR)."""
+import threading
+
+ocr_lock = threading.Lock()
 _engine = None
 _previous = {}
 
@@ -92,3 +95,35 @@ def read_screen_text(limit=30, goal="", lines=None):
              "box": line.box} for line in lines[:limit]]
 
 
+
+
+def wait_for_screen(stopped, timeout=1.25):
+    """Sample locally after input until the foreground image settles or time runs out."""
+    import time
+    import mss
+    from PIL import Image, ImageChops
+    from tools.windows import foreground_rect
+
+    deadline = time.monotonic() + timeout
+    previous = None
+    steady = 0
+    with mss.mss() as capture:
+        while not stopped() and time.monotonic() < deadline:
+            display = capture.monitors[0]
+            left, top = display["left"], display["top"]
+            right, bottom = left + display["width"], top + display["height"]
+            rect = foreground_rect()
+            if rect:
+                left, top = max(left, rect[0]), max(top, rect[1])
+                right, bottom = min(right, rect[2]), min(bottom, rect[3])
+            if right <= left or bottom <= top:
+                return
+            shot = capture.grab((left, top, right, bottom))
+            frame = Image.frombytes("RGB", shot.size, shot.rgb).resize((96, 54)).convert("L")
+            if previous is not None:
+                diff = ImageChops.difference(previous, frame).histogram()
+                steady = steady + 1 if sum(diff[12:]) < 26 else 0
+                if steady >= 2:
+                    return
+            previous = frame
+            time.sleep(.1)

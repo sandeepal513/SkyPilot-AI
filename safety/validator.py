@@ -12,13 +12,24 @@ def validate(raw: dict, perms: Permissions) -> Action:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("app name must be text")
         perms.resolve(name)
-    elif action.tool == "search_chrome":
-        if perms.resolve("Google Chrome")["name"].casefold() != "google chrome":
-            raise PermissionDenied("Google Chrome is not an allowed installed app.")
+    elif action.tool == "create_project":
+        if perms.resolve("Antigravity IDE")["name"].casefold() != "antigravity ide":
+            raise PermissionDenied("Antigravity IDE must be installed and allowed.")
+        perms.resolve_folder(a.get("path"))
+    elif action.tool == "take_photo":
+        if a or perms.resolve("Camera")["name"].casefold() != "camera":
+            raise PermissionDenied("Taking a photo requires the Camera app.")
+    elif action.tool in ("search_chrome", "type_chrome", "search_edge"):
+        browser = "Microsoft Edge" if action.tool == "search_edge" else "Google Chrome"
+        if perms.resolve(browser)["name"].casefold() != browser.casefold():
+            raise PermissionDenied(f"{browser} is not an allowed installed app.")
         query = a.get("query")
         perms.check_text(query)
         if not query.strip() or not query.isprintable():
             raise ValueError("Provide a single line of search text.")
+    elif action.tool == "open_created_file":
+        if a or perms.resolve("Notepad")["name"].casefold() != "notepad":
+            raise PermissionDenied("Opening the newly created file requires Notepad and no arguments.")
     elif action.tool == "create_folder":
         perms.resolve_folder(a.get("path"))
     elif action.tool == "show_desktop":

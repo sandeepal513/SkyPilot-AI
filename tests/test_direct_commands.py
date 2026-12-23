@@ -108,3 +108,76 @@ def test_only_query_parameter_is_user_controlled(monkeypatch):
     assert exe == "chrome.exe"
     assert url.startswith("https://www.google.com/search?")
     assert parse_qs(urlsplit(url).query) == {"q": [query]}
+
+
+def test_chrome_type_command_does_not_click_ocr_or_submit(agent):
+    backend = agent.executor.backend
+    result = agent.run("open chrome and type sandeepa lakshan")
+    assert result.status == "completed"
+    backend.pointer.assert_called_once_with("search", "sandeepa lakshan", False)
+    backend.search_chrome.assert_not_called()
+    backend.click_label.assert_not_called()
+
+
+@pytest.mark.parametrize("goal,path", [
+    ("create a folder inside a document folder name lakshan", "Documents/lakshan"),
+    ("create a folder in docuemnt folder", "Documents/New Folder"),
+    ("make a folder", "Desktop/New Folder"),
+])
+def test_routine_folder_defaults(goal, path):
+    assert direct_action(goal) == {"tool": "create_folder", "args": {"path": path}}
+
+
+@pytest.mark.parametrize("goal", ["take a picture", "open camera and take a picture"])
+def test_camera_command_opens_and_triggers_once(agent, goal):
+    agent.perms.catalog.append({"name": "Camera", "launch": "uwp"})
+    backend = agent.executor.backend
+    backend.find_windows.return_value = []
+    backend.foreground_title.return_value = "Camera"
+    backend.pointer.return_value = "Camera Roll/photo.jpg"
+    result = agent.run(goal)
+    assert result.status == "completed"
+    backend.search_and_launch.assert_called_once()
+    backend.pointer.assert_called_once_with("take_photo")
+    agent.planner.propose.assert_not_called()
+
+
+@pytest.mark.parametrize("goal", ["open ms edge adn search iron man", "open Microsoft Edge and search for iron man",
+                                   "search iron man in edge"])
+def test_explicit_edge_search(agent, goal):
+    agent.perms.catalog.append({"name": "Microsoft Edge", "launch": "lnk"})
+    backend = agent.executor.backend
+    assert agent.run(goal).status == "completed"
+    backend.pointer.assert_called_once_with("search_edge", "iron man")
+    backend.search_chrome.assert_not_called()
+    backend.click_label.assert_not_called()
+
+
+def test_edge_camera_catalog_restrictions(agent):
+    for goal in ("open ms edge and search cats", "take a picture"):
+        assert agent.run(goal).status == "failed"
+    agent.executor.backend.pointer.assert_not_called()
+
+
+def test_camera_open_is_not_a_photo_request():
+    assert direct_action("open camera app") == {"tool": "open_application", "args": {"name": "Camera"}}
+    assert direct_action("do not take a photo") is None
+
+
+def test_logged_antigravity_project(agent, tmp_path):
+    agent.perms.catalog.extend([{"name": "Antigravity IDE", "launch": "lnk"},
+                               {"name": "Antigravity IDE (User)", "launch": None}])
+    agent.executor._show = Mock()
+    backend = agent.executor.backend
+    backend.find_windows.return_value = []
+    backend.foreground_title.return_value = "Antigravity"
+    command = "open antigravity and create new project any lecation name saneepa"
+    result = agent.run(command)
+    assert result.status == "completed", result
+    assert (tmp_path / "saneepa").is_dir()
+    assert backend.search_and_launch.call_args.args[0] == "Antigravity IDE"
+    backend.pointer.assert_called_once_with("open_project", tmp_path / "saneepa")
+    backend.click_label.assert_not_called()
+    assert agent.run(command).status == "needs_clarification"
+    assert backend.pointer.call_count == 1
+    agent.planner.propose.assert_not_called()

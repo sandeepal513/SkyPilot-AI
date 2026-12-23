@@ -93,3 +93,53 @@ def test_shell_dispatch_exposes_windows():
             comtypes.CoUninitialize()
 
     assert isinstance(_pool.submit(probe).result(), int)
+
+
+def test_taskbar_ids_survive_title_changes():
+    from tools.explorer import taskbar_matches
+    assert taskbar_matches("File Explorer", "Documents", "Appid: Microsoft.Windows.Explorer")
+    assert taskbar_matches("Google Chrome", "Current page", "Appid: Chrome")
+    assert not taskbar_matches("File Explorer", "File Explorer", "Appid: Other")
+    assert not taskbar_matches("Google Chrome", "Google Chrome", "Appid: Chrome.UserData.Profile3")
+
+
+def test_existing_explorer_can_be_reactivated():
+    ui = explorer.Explorer.__new__(explorer.Explorer)
+    ui.user = Mock()
+    ui.user.GetForegroundWindow.side_effect = [2, 5]
+    ui.user.FindWindowW.side_effect = [3, 5]
+    ui.stopped = lambda: False
+    ui.click = Mock()
+
+    def window_class(hwnd, buf, length):
+        buf.value = "CabinetWClass" if hwnd == 5 else "Other"
+
+    ui.user.GetClassNameW.side_effect = window_class
+    ui.open()
+    ui.click.assert_called_once_with("Button", "File Explorer", shift=True)
+    assert ui.hwnd == 5
+
+
+def test_notepad_open_dialog_uses_exact_path(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from tools import pointer
+    ui = pointer.Pointer.__new__(pointer.Pointer)
+    ui.user, ui.mouse, ui.api, ui.u = Mock(), Mock(), Mock(), Mock()
+    ui.stopped = lambda: False
+    path = tmp_path / "New File.txt"
+    path.touch()
+    ui.user.GetForegroundWindow.return_value = 1
+    ui.user.GetAncestor.return_value = 1
+    monkeypatch.setattr(pointer, "_title", lambda user, hwnd: {
+        1: "Untitled - Notepad", 2: "Open", 3: "New File.txt - Notepad"}[hwnd])
+    ui.mouse.hotkey.side_effect = lambda *keys: setattr(ui.user.GetForegroundWindow, "return_value", 2)
+    field = ui.api.GetFocusedElement.return_value
+    field.CurrentName = "File name:"
+    field.CurrentControlType = ui.u.UIA_EditControlTypeId
+    value = field.GetCurrentPattern.return_value.QueryInterface.return_value
+    value.SetValue.side_effect = lambda text: setattr(value, "CurrentValue", text)
+    ui.click = Mock(side_effect=lambda *args: setattr(ui.user.GetForegroundWindow, "return_value", 3))
+    ui.open_text(path)
+    ui.mouse.hotkey.assert_called_once_with("ctrl", "o")
+    value.SetValue.assert_called_once_with(str(path))
+    ui.click.assert_called_once_with("Button", "Open")

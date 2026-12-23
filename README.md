@@ -83,6 +83,46 @@ explicitly permits moving the real mouse for a verified target without a support
 action. Ambiguous targets and failed invocations still stop. Keyboard input, Start
 search and window focus share your Windows session in both modes.
 
+## Stopping a task
+
+Click the red **Stop** button during a task, or press Escape while the command
+bar has focus. The bar stays open and accepts another command once Ready appears.
+The ? button quits SkyPilot. In the interactive terminal, Ctrl+C cancels a
+running command and returns to the prompt. Use `quit` to exit.
+
+A request already sent to a provider may finish after cancellation. SkyPilot
+discards its response. Actions already completed are left in place.
+
+## Reviewing a command
+
+Open `logs/command_log.txt` and find the command's `review` entry. The path
+is relative to `logs`. Open `logs/commands/<timestamp>_<id>/index.html` in a
+browser to see the command, time, active window, action results and screenshots.
+Click any screenshot for its full resolution. Each run has a separate folder.
+
+Local capture is enabled in config.yaml under `screen_log`. SkyPilot saves
+JPEG images of all monitors at start, before and after each tool action, and
+at the end. During work it also samples every `interval_seconds` (default 1)
+and skips unchanged images. Stop ends capture. Set `enabled: false` in that
+section and restart to disable it. These files stay on disk until you remove
+them. They can contain private information from any open window. Keep the
+logs folder private and exclude it from shared archives.
+
+## Live screen feedback
+
+During a task, SkyPilot checks the active window and visible controls. After
+model-directed input it samples the foreground image locally for up to 1.25
+seconds, then reads the screen again before deciding what to do next. It does
+not continuously record your desktop. Screenshot uploads are separately opt-in.
+Groq can receive OCR text and window titles for multi-step tasks.
+
+Recognized file, folder and Chrome commands use local controls directly.
+For example, `open chrome and search dolor to lkr` checks for Chrome's internal
+profile picker, uses the only profile or a unique Windows account name match,
+then waits for the address bar. If several profiles remain ambiguous it asks.
+An existing blank tab is reused. A page already in use gets a separate tab.
+The defaults are Windows 11, Desktop, New Folder and New File.txt.
+
 ## Visible creation in File Explorer
 
 Try `create a folder in download named Projects` or `create a file in Downloads`.
@@ -102,12 +142,24 @@ To use direct creation for everything, set
 
 ## Using a model
 
+Launch `python app.py` or run `python main.py` in an interactive terminal.
+Enter missing keys once at the masked startup prompts. SkyPilot saves them in
+plaintext in the ignored `.env` beside `config.yaml` and reads it on startup.
+You can also copy `.env.example` to `.env` and fill it in yourself. Existing
+environment variables take precedence. Keep `.env` private and exclude it
+from archives. Never paste keys into the command bar, which records task history.
+
+1. `GROQ_PLANNER_KEY_1` divides the original command into ordered objectives.
+   It receives the command and planning instructions only.
+2. `GROQ_PLANNER_KEY_2` chooses one action at a time using the plan, current
+   OCR, window titles and action results. It also handles optional screenshot
+   analysis and retries planning if the first key fails.
+
+Use distinct keys. Restart after editing. If both planning attempts fail,
+SkyPilot stops before executing any actions. Local providers skip cloud planning.
+
 - **Local (no internet):** install Ollama, run `ollama pull qwen2.5:3b`, set `llm.provider: ollama`.
-- **Groq (cloud):** set your key in PowerShell, then turn it on in `config.yaml`:
-
-      $env:GROQ_API_KEY = "your-key-here"
-
-  and set `llm.provider: groq` and/or `cloud.enabled: true`. Keep your key out of files and out of chat.
+- **Groq (cloud):** add both Groq keys to `.env` and set `llm.provider: groq` or `cloud.enabled: true`.
   Groq's model names change over time. If a model is retired, update `cloud.text_model` or
   `cloud.vision_model` from console.groq.com/docs/models.
 - **Mock:** a rule-based stand-in for testing the pipeline with no AI at all.
@@ -117,8 +169,8 @@ To use direct creation for everything, set
 
 - Screenshot uploads are off unless `cloud.enabled: true`. The first time it runs, SkyPilot asks for
   your permission and records the answer in `logs/consent.json`. Delete that file to withdraw it.
-- Screenshots are resized and held in memory only. They are never saved to disk.
-- A screenshot is sent only when the picture has changed, which keeps API use low.
+- Cloud analysis uses a resized in-memory image. Local review screenshots are controlled separately by `screen_log.enabled`.
+- With cloud analysis enabled, a screenshot is sent only when the picture has changed, which keeps API use low.
 - Screenshots can show private content. Don't use cloud analysis while sensitive windows are open.
   The agent cannot yet blur or redact them automatically.
 - Groq text planning can receive window titles and recognized text from any monitor

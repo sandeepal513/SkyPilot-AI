@@ -16,9 +16,11 @@ class CommandLog:
         self.path = path
         self._lock = threading.Lock()
 
-    def record(self, source: str, command: str, status: str, reply: str = "", error: str = "") -> None:
+    def record(self, source: str, command: str, status: str, reply: str = "", error: str = "", review: str = "") -> None:
         lines = [f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ({source}) {command}",
                  f"    status: {status}"]
+        if review:
+            lines.append(f"    review: {review}")
         if reply:
             lines.append(f"    reply:  {reply}")
         if error:

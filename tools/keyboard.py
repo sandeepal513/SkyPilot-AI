@@ -3,21 +3,29 @@ non-English text is pasted, which is fast and supports any language."""
 import time
 
 import pyautogui
+from tools.targets import Clarify
 
 SHORT_TEXT = 200
 
 
-def type_text(text: str) -> None:
+def type_text(text: str, stopped=lambda: False) -> None:
     if len(text) <= SHORT_TEXT and text.isascii():
-        pyautogui.write(text, interval=0.03)
+        for char in text:
+            if stopped():
+                raise Clarify("Stopped typing.")
+            pyautogui.write(char, interval=.03, _pause=False)
     else:
-        paste(text)
+        paste(text, stopped)
 
 
-def paste(text: str) -> None:
+def paste(text: str, stopped=lambda: False) -> None:
     import pyperclip
+    if stopped():
+        raise Clarify('Stopped before paste.')
     pyperclip.copy(text)
     time.sleep(0.15)
+    if stopped():
+        raise Clarify('Stopped before paste.')
     pyautogui.hotkey("ctrl", "v")
 
 

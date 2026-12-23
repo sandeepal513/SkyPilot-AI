@@ -106,3 +106,86 @@ def test_physical_to_qt_coordinates():
             return 1.5
 
     assert logical_point((-1200, 300), [Screen()]) == QPoint(-1300, 200)
+
+
+def test_busy_bar_clears_browser_toolbar_then_returns():
+    _app()
+    bar = CommandBar()
+    bar.place_top_centre()
+    start = bar.pos()
+    bar.set_busy(True)
+    assert bar.pos().y() > start.y()
+    assert not bar.stop_btn.isHidden()
+    bar.set_busy(False)
+    assert bar.pos() == start
+
+
+def test_stop_button_cancels_blocked_task_and_reuses_bar(tmp_path, monkeypatch):
+    import io
+    import threading
+    import time
+    from unittest.mock import Mock
+    from PySide6.QtTest import QTest
+    import app
+    from core.agent import RunResult
+    from core.config import Config
+    from models.groq_client import GroqClient
+    from safety.emergency_stop import EmergencyStop
+
+    qt = _app()
+    bar = CommandBar()
+    stop = EmergencyStop(tmp_path / "STOP")
+    cfg = Config(command_log_file=tmp_path / "commands.txt")
+    agent = Mock()
+    client = GroqClient("fake", "test", "test", 60)
+    client.stop = stop
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    actions = []
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(5)
+        finished.set()
+        return io.BytesIO(b'{"choices":[{"message":{"content":"late"}}]}')
+
+    def run(goal):
+        if goal == "first":
+            actions.append(client.chat([]))
+        else:
+            actions.append(goal)
+        return RunResult("completed", goal)
+
+    def until(condition):
+        end = time.monotonic() + 2
+        while not condition() and time.monotonic() < end:
+            qt.processEvents()
+            time.sleep(.005)
+        assert condition()
+
+    monkeypatch.setattr("urllib.request.urlopen", blocked)
+    monkeypatch.setattr(app, "build_agent", lambda *a, **k: (agent, stop))
+    agent.run.side_effect = run
+    controller = app.SkyPilot(bar, cfg, [], None)
+    bar.show()
+    try:
+        bar.set_text("first")
+        bar._on_enter()
+        until(entered.is_set)
+        QTest.mouseClick(bar.stop_btn, Qt.MouseButton.LeftButton)
+        assert stop.is_set()
+        until(lambda: not controller.busy)
+        assert bar.isVisible() and bar.input.isEnabled()
+        assert bar.reply.text() == "Stopped."
+        assert not finished.is_set()
+        bar.set_text("second")
+        bar._on_enter()
+        until(lambda: not controller.busy and not controller.jobs)
+        assert bar.reply.text() == "second"
+        release.set()
+        until(finished.is_set)
+        assert actions == ["second"]
+        assert bar.isVisible() and bar.input.isEnabled()
+    finally:
+        release.set()
+        controller.shutdown()
+        bar.hide()
