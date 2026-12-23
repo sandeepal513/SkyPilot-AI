@@ -1,0 +1,11 @@
+.venv/
+.env
+logs/
+screenshots/
+recordings/
+STOP
+__pycache__/
+.pytest_cache/
+*.db
+
+.pytest-run-*/

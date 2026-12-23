@@ -1,0 +1,24 @@
+"""Local model via Ollama (https://ollama.com). No cloud calls, no extra packages."""
+import json
+import urllib.request
+
+
+class OllamaClient:
+    def __init__(self, base_url: str, model: str, timeout: int):
+        self.url = base_url.rstrip("/") + "/api/chat"
+        self.model = model
+        self.timeout = timeout
+
+    def chat(self, messages: list[dict]) -> str:
+        body = json.dumps({
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0},
+        }).encode("utf-8")
+        req = urllib.request.Request(self.url, data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["message"]["content"]

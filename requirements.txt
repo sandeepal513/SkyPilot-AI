@@ -1,0 +1,14 @@
+pydantic>=2.0
+pyyaml>=6.0
+pyautogui>=0.9.54
+pyperclip>=1.8
+mss>=9.0
+pillow>=10.0
+numpy>=1.24
+PySide6>=6.5            # desktop command bar
+sounddevice>=0.4        # microphone
+faster-whisper>=1.0     # speech to text (downloads a model on first use)
+pyttsx3>=2.90           # spoken answers (Windows speech voices)
+rapidocr-onnxruntime    # text detection for click_text
+comtypes>=1.4; sys_platform == "win32"
+pytest>=7.0

@@ -1,0 +1,54 @@
+# SkyPilot AI - configuration
+max_steps: 15
+deadline_seconds: 120
+require_approval: false    # commands run without a yes/no prompt; safety limits stay on
+max_type_length: 5000
+emergency_stop_file: STOP    # creating this file from any process stops a running task
+catalog_file: logs/apps.json # written by `python main.py --scan`
+
+# search = press Win, type the app name, press Enter
+# direct = launch the shortcut or program file found during the scan
+launch_method: search
+
+# Names the agent must never open or close (exact, case-insensitive)
+blocked_apps:
+  - command prompt
+  - windows powershell
+  - powershell
+  - terminal
+  - windows terminal
+  - registry editor
+  - task manager
+  - settings
+
+llm:
+  provider: groq             # mock | ollama | groq
+  ollama_url: http://localhost:11434
+  model: qwen2.5:3b          # used when provider is ollama
+  timeout_seconds: 60
+
+cloud:
+  # Groq needs the GROQ_API_KEY environment variable. Screenshots are sent to Groq
+  # only after you enable this AND give consent once when asked.
+  enabled: false
+  text_model: openai/gpt-oss-20b
+  vision_model: meta-llama/llama-4-scout-17b-16e-instruct   # check console.groq.com/docs/models if this changes
+  screenshot_max_width: 1280
+  watch_interval_seconds: 5
+
+voice:
+  enabled: true
+  model: base            # tiny | base | small: bigger is more accurate but slower to start
+  language: en           # en, si (Sinhala), or "" to detect the language automatically
+  max_seconds: 8         # recording limit; tap the mic again to stop sooner
+  auto_run: true         # run a spoken command as soon as it is understood
+
+ui:
+  speak_voice_answers: true    # answer out loud when you spoke the command
+  speak_typed_answers: false   # answer out loud for typed commands too
+
+desktop:
+  physical_fallback: false  # opt in to moving the real mouse for unsupported controls
+  mouse_commands: true  # move and click the real pointer for desktop commands
+  explorer_creation: true  # visible clicks for folders and empty text files
+  show_results: true     # reveal new items except files directly on the Desktop
